@@ -131,14 +131,17 @@ def compare(variant, device, reference_dir, source, workdir):
         for key, value in model.state_dict().items():
             torch.testing.assert_close(value, upgraded.state_dict()[key], rtol=0, atol=0)
         with torch.no_grad(), redirect_stdout(io.StringIO()):
-            for h, w in [(5, 7), (8, 10), (16, 16)]:
+            sizes = [(5, 7), (8, 10), (16, 16)]
+            if not generated:
+                sizes.append((32, 35))
+            for h, w in sizes:
                 high = torch.randn(1, model.hr_channel_compressor.in_channels, h*2, w*2, device=device)
                 low = torch.randn(1, model.lr_channel_compressor.in_channels, h, w, device=device)
                 expected = model(high, low)
                 actual = upgraded(high, low)
                 for output, reference in zip(actual, expected):
                     torch.testing.assert_close(output, reference, rtol=0, atol=0)
-        print(f"{variant} {prefix!r} strict=True, {len(state)} keys, 3 input sizes × 3 outputs exact")
+        print(f"{variant} {prefix!r} strict=True, {len(state)} keys, {len(sizes)} input sizes × 3 outputs exact")
 
     if variant in ("mmdet", "panoptic"):
         _compare_pyramid(models, replacements, device)

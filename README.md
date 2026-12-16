@@ -8,7 +8,7 @@ Interested readers are also referred to an insightful [Note](https://zhuanlan.zh
 
 [TOC]
 
-**[Install FreqFusion](#freqfusion-usage)** or use [CARAFE on its own](#standalone-carafe). Both work without MMCV. The optional CUDA backend passed all 24 [NVIDIA H20 benchmarks](docs/carafe-h20-retest.csv) at over 2× the speed of MMCV 2.1.0.
+**[Install FreqFusion](#freqfusion-usage)** or use [CARAFE on its own](#standalone-carafe). Both work without MMCV. The optional CUDA backend exceeded 2× the speed of MMCV in all 24 [RTX 3090 tests](docs/carafe-rtx3090.csv) and all 24 [earlier H20 tests](docs/carafe-h20-wheel.csv).
 
 ## News📰
 
@@ -146,14 +146,16 @@ The [verification report](docs/release-verification.md) covers original training
 
 ### CARAFE performance
 
-On one NVIDIA H20, the default operator with the cached CUDA launcher matched MMCV 2.1.0 exactly for all measured FP16 and FP32 outputs and both input gradients. These are warmed-up operator latencies. Full-model speed depends on how much time the model spends in CARAFE.
+The default operator with the cached CUDA launcher matched MMCV exactly for all measured FP16 and FP32 outputs and both input gradients. These are warmed-up CARAFE measurements. First-call compilation is excluded. Full-model speed depends on how much time the model spends in CARAFE.
 
-| Mode | Speedup over MMCV across 12 cases | Median speedup |
-| --- | ---: | ---: |
-| Forward | 2.80–5.11× | 4.49× |
-| Forward + backward | 2.16–10.33× | 3.03× |
+| GPU and reference | Mode | Speedup across 12 cases | Median speedup |
+| --- | --- | ---: | ---: |
+| [RTX 3090, MMCV 1.5.0](docs/carafe-rtx3090.csv) | Forward | 2.55–4.55× | 2.84× |
+| RTX 3090, MMCV 1.5.0 | Forward + backward | 2.12–6.04× | 2.40× |
+| [H20, MMCV 2.1.0, earlier build](docs/carafe-h20-retest.csv) | Forward | 2.80–5.11× | 4.49× |
+| H20, MMCV 2.1.0, earlier build | Forward + backward | 2.16–10.33× | 3.03× |
 
-See the [per-case measurements](docs/carafe-h20-retest.csv), [earlier run](docs/carafe-h20-comparison.csv), [CUDA graph replay](docs/carafe-h20-graph.csv) and [test setup](docs/carafe-development.md). The six shapes cover 9- and 25-channel masks, 64 compressed channels, two 256-channel feature maps and grouped upsampling. Results depend on the hardware, software versions and tensor shapes.
+See the [release tests](docs/release-verification.md), [H20 measurements](docs/carafe-development.md) and [CUDA graph replay](docs/carafe-h20-graph.csv). The six shapes cover 9- and 25-channel masks, 64 compressed channels, two 256-channel feature maps and grouped upsampling. Results depend on the hardware, software versions and tensor shapes.
 
 To reproduce the comparison, use a test environment with a matching [MMCV build](https://mmcv.readthedocs.io/en/latest/get_started/installation.html). The script checks exact equality before timing, alternates the two implementations, and checks the speed threshold for each row. Add `--timing graph` to measure CUDA graph replay. Without MMCV, `python -m pytest tests/test_carafe.py -k recorded` checks the saved H20 reference tensors.
 

@@ -64,6 +64,21 @@ python tests/compare_original.py --variant panoptic --checkpoint panoptic_no_nor
 - 仅在出现编译依赖问题时自动放弃相应的加速路径。可通过 `FREQFUSION_DISABLE_NATIVE=1` 停用 C++ 调用层，通过 `FREQFUSION_BACKEND=torch` 停用 Triton。用 `backend="triton"` 或命令行预编译可明确看到编译错误。
 - macOS 能够编译 Metal 时可选 `python -m freqfusion.compile --device mps`。CPU、Windows 或当前设备缺少对应编译工具时直接使用基础包。PyTorch 必须支持所用操作、设备、精度和 Python 版本。
 
-## 最终包回归
+## 首次推送的安装包回归
 
-最终通用 wheel 的 SHA-256 为 `6deb4c7643fca3698791cb802b0735685eea918479f1037dd60abf72b98c8882`。它使用兼容 PyTorch 1.11 的 C++ 梯度检查。在 RTX 3090 上强制使用已编译的 C++ 调用层后，四个真实 checkpoint 的 144 个张量和四次串联融合仍与原始 MMCV 逐值相同。只对特征、只对掩码、同时对两者求梯度三种设置均通过零容差检查。macOS 上重装最终 wheel 和源码包，各通过 23 项测试。
+首次推送的通用 wheel 的 SHA-256 为 `6deb4c7643fca3698791cb802b0735685eea918479f1037dd60abf72b98c8882`。它使用兼容 PyTorch 1.11 的 C++ 梯度检查。在 RTX 3090 上强制使用已编译的 C++ 调用层后，四个真实 checkpoint 的 144 个张量和四次串联融合仍与原始 MMCV 逐值相同。只对特征、只对掩码、同时对两者求梯度三种设置均通过零容差检查。macOS 上重装该 wheel 和源码包，各通过 23 项测试。
+
+## GitHub 验收
+
+[首轮 GitHub Actions](https://github.com/Linwei-Chen/FreqFusion/actions/runs/49717449677) 成功。Ubuntu、macOS、Windows 在 Python 3.10 和 3.12 的六个组合中分别安装并测试 wheel 和源码包。下载工作流产物后再次核对，两份文件的 SHA-256 与本地完全相同。用该 wheel 从独立目录安装并读取独立模块的完整状态字典，三路输出相同。工作流在普通推送时跳过 PyPI 发布。
+
+本次 H20 连续多次观测均未遇到持续一分钟的空闲窗口，未在有其他计算任务时重测。H20 的既有数据来自[此前实测](carafe-development.md)，本轮另用 RTX 3090 对比当前 wheel 和 MMCV 1.5.0。首轮 24 项均先通过输出及梯度检查，17 项达到两倍。后续测试重点是较大的输入。
+
+## RTX 3090 性能排查
+
+[首轮记录](carafe-rtx3090-initial.csv)中，较大特征图的重复读取较多。单测每个计算步骤时，256 通道、输入 50×84、FP32、5×5 两倍上采样的前向内核约 243 微秒。让同一个输入位置的四个子像素共用邻域，按 2 个通道、128 个像素分块，约 109 微秒。大张量的掩码反向按同一位置调度相邻权重，以提高输出梯度复用率。只为计算能力 8.6 的 FP16、FP32 大特征图选择这组分块，并单独核对有尾部像素的张量。其他设备使用原分块。
+
+
+[优化后完整测速](carafe-rtx3090.csv)使用 RTX 3090、PyTorch 1.11.0+cu113、Triton 3.0.0、MMCV 1.5.0，在默认入口启用 C++ 调用层。每项先零容差核对输出，训练时还核对两项梯度。预热 20 次，交替运行 5 轮，每轮 100 次取中位耗时。24 项均超过 2 倍，前向 2.553–4.547 倍，前向加反向 2.115–6.038 倍。首次编译时间和其余网络结构不在计时范围内。
+
+优化后重新构建的 `freqfusion-0.1.0-py3-none-any.whl` 的 SHA-256 为 `ab51334251259a105a0a47289f9139fca9eab3b7db343964a4f52ef75d70cbaf`。RTX 3090 使用此 wheel，额外加入 32×35 的低分辨率输入触发新分块。四份真实 checkpoint、16 个模块、4 种尺寸、每种 3 路输出，合计 192 个张量在零容差下通过，4 次串联融合也一致。额外用 130 通道、2 组、33×35 和 128 通道、64×65 两种形状分别检查 FP16、FP32 的前向与两项梯度，均逐值相同。用 Mac 单独安装此 wheel 和源码包，分别通过 23 项测试。

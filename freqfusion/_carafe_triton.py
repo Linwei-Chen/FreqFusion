@@ -104,18 +104,93 @@ def _feature_grad_kernel(
 
 
 @triton.jit
+def _scale2_kernel(
+    X, M, Y, H: tl.constexpr, W: tl.constexpr, C: tl.constexpr,
+    G: tl.constexpr, K: tl.constexpr, S: tl.constexpr,
+    XS_N: tl.constexpr, XS_C: tl.constexpr, XS_H: tl.constexpr, XS_W: tl.constexpr,
+    MS_N: tl.constexpr, MS_C: tl.constexpr, MS_H: tl.constexpr, MS_W: tl.constexpr,
+    BC: tl.constexpr, BP: tl.constexpr, BACKWARD: tl.constexpr,
+):
+    CPG: tl.constexpr = C // G
+    TILES: tl.constexpr = (CPG + BC - 1) // BC
+    p, tile, n = _tile(H * W, G * TILES, BP)
+    group = tile // TILES
+    c = (tile % TILES) * BC + tl.arange(0, BC)
+    channel = group * CPG + c
+    y, x = p // W, p % W
+    base = X + n * XS_N + channel[:, None] * XS_C
+    weights = M + n * MS_N + group * K * K * MS_C
+    top = tl.full((BC, BP * 2), 0, Y.dtype.element_ty)
+    bottom = tl.full((BC, BP * 2), 0, Y.dtype.element_ty)
+    q = (tl.program_id(0) % ((H * W + BP - 1) // BP)) * (BP * 2) + tl.arange(0, BP * 2)
+    mask_offset = (q // (W * 2)) * 2 * MS_H + (q % (W * 2)) * MS_W
+    image_offset = (q // (W * 2)) * 2 * XS_H + (q % (W * 2)) * XS_W
+    out_offset = (q // (W * 2)) * 4 * W + q % (W * 2)
+    # 每个输入中心同时处理四个相邻子像素，共享邻域和边界判断。
+    for k in tl.static_range(K * K):
+        ky = k // K - K // 2
+        kx = k % K - K // 2
+        valid = (p < H * W) & (y + ky >= 0) & (y + ky < H) & (x + kx >= 0) & (x + kx < W)
+        pair = tl.reshape(tl.join(valid, valid), (BP * 2,))
+        if BACKWARD:
+            loc = base + image_offset[None, :] + (ky * XS_H + kx * XS_W) * 2
+            valid_pair = (c < CPG)[:, None] & pair[None, :]
+            a = tl.load(loc, valid_pair, other=0)
+            b = tl.load(loc + XS_H, valid_pair, other=0)
+            w = weights + mask_offset + (K * K - 1 - k) * MS_C + (ky * MS_H + kx * MS_W) * 2
+        else:
+            loc = base + ((y + ky) * XS_H + (x + kx) * XS_W)[None, :]
+            val = tl.load(loc, (c < CPG)[:, None] & valid[None, :], other=0)
+            a = tl.reshape(tl.join(val, val), (BC, BP * 2))
+            b = a
+            w = weights + mask_offset + k * MS_C
+        w0 = tl.load(w, pair, other=0)
+        w1 = tl.load(w + MS_H, pair, other=0)
+        top = _accumulate(a, w0[None, :], top)
+        bottom = _accumulate(b, w1[None, :], bottom)
+
+    if BACKWARD:
+        tl0, tl1 = tl.split(tl.reshape(top, (BC, BP, 2)))
+        bl0, bl1 = tl.split(tl.reshape(bottom, (BC, BP, 2)))
+        dst = (n * C + channel[:, None]) * (H * W) + p[None, :]
+        tl.store(Y + dst, tl0 + tl1 + bl0 + bl1, (c < CPG)[:, None] & (p < H * W)[None, :])
+    else:
+        dst = (n * C + channel[:, None]) * (H * W * 4) + out_offset[None, :]
+        valid_out = (c < CPG)[:, None] & (q < H * W * 2)[None, :]
+        tl.store(Y + dst, top, valid_out)
+        tl.store(Y + dst + W * 2, bottom, valid_out)
+
+
+@triton.jit
+def _mask_chunk(total, g_base, x_base, c, valid, active,
+                CPG: tl.constexpr, GS_C: tl.constexpr, XS_C: tl.constexpr):
+    use_c = (c < CPG)[None, :]
+    grad = tl.load(g_base[:, None] + c[None, :] * GS_C, use_c & active[:, None], other=0)
+    value = tl.load(x_base[:, None] + c[None, :] * XS_C, use_c & valid[:, None], other=0)
+    return _accumulate(grad, value, total)
+
+
+@triton.jit
 def _mask_grad_kernel(
     DY, X, DM, H: tl.constexpr, W: tl.constexpr, C: tl.constexpr,
     G: tl.constexpr, K: tl.constexpr, S: tl.constexpr,
     GS_N: tl.constexpr, GS_C: tl.constexpr, GS_H: tl.constexpr, GS_W: tl.constexpr,
     XS_N: tl.constexpr, XS_C: tl.constexpr, XS_H: tl.constexpr, XS_W: tl.constexpr,
-    LOG_LANES: tl.constexpr, BP: tl.constexpr,
+    LOG_LANES: tl.constexpr, BP: tl.constexpr, REUSE: tl.constexpr,
 ):
     OH: tl.constexpr = H * S
     OW: tl.constexpr = W * S
     CPG: tl.constexpr = C // G
     LANES: tl.constexpr = 1 << LOG_LANES
-    p, mask_channel, n = _tile(OH * OW, G * K * K, BP)
+    if REUSE:
+        # 同一小片像素的多个掩码分量相邻调度，复用对应的输出梯度。
+        pid = tl.program_id(0)
+        SPAN: tl.constexpr = (OH * OW + BP - 1) // BP
+        n = (pid // (G * K * K * SPAN)).to(tl.int64)
+        mask_channel = (pid // (SPAN * K * K)) % G * K * K + pid % (K * K)
+        p = ((pid // (K * K)) % SPAN) * BP + tl.arange(0, BP)
+    else:
+        p, mask_channel, n = _tile(OH * OW, G * K * K, BP)
     group, k = mask_channel // (K * K), mask_channel % (K * K)
     y, x = p // OW, p % OW
     row, col = y // S + k // K - K // 2, x // S + k % K - K // 2
@@ -129,13 +204,12 @@ def _mask_grad_kernel(
     # 让相邻线程读取相邻像素，避免同一次访存跨越几十张通道平面。
     total = tl.full((BP, LANES), 0, DM.dtype.element_ty)
 
-    for c_start in range(0, CPG, LANES):
-        c = c_start + lane
-        use_c = (c < CPG)[None, :]
-        grad = tl.load(g_base[:, None] + c[None, :] * GS_C,
-                       use_c & (p < OH * OW)[:, None], other=0)
-        value = tl.load(x_base[:, None] + c[None, :] * XS_C, use_c & valid[:, None], other=0)
-        total = _accumulate(grad, value, total)
+    if REUSE and BP == 64:
+        for c_start in tl.static_range(0, CPG, LANES):
+            total = _mask_chunk(total, g_base, x_base, c_start + lane, valid, p < OH * OW, CPG, GS_C, XS_C)
+    else:
+        for c_start in range(0, CPG, LANES):
+            total = _mask_chunk(total, g_base, x_base, c_start + lane, valid, p < OH * OW, CPG, GS_C, XS_C)
 
     # 两种精度都按 MMCV 的 32 通道规约顺序逐层相加，保留每一步的舍入。
     for bit in tl.static_range(LOG_LANES - 1, -1, -1):
@@ -149,7 +223,7 @@ def _mask_grad_kernel(
 
 
 @functools.lru_cache(maxsize=256)
-def _specs(shape, kernel, groups, scale):
+def _specs(shape, kernel, groups, scale, sm86=None):
     batch, channels, height, width = shape
     oh, ow = height * scale, width * scale
     dims = (height, width, channels, groups, kernel, scale)
@@ -159,13 +233,30 @@ def _specs(shape, kernel, groups, scale):
         return op, (batch * groups * tiles,), dims, (bc, bp), 4
 
     log_lanes = (min(channels // groups, 32) - 1).bit_length()
-    pixels = 64
+    forward = channel_spec(_forward_kernel, oh, ow, 1, 128)
+    backward = channel_spec(_feature_grad_kernel, height, width, 2, 64)
+    # 在 RTX 30 系列的大特征图上复用邻域，窄通道和其他设备沿用普通分块。
+    reuse = sm86 is not None and 32 <= channels // groups <= 256 and oh * ow >= 4096
+    if reuse and scale == 2 and kernel == 5:
+        tiles = triton.cdiv(channels // groups, 2) * triton.cdiv(height * width, 128)
+        grid = (batch * groups * tiles,)
+        forward = _scale2_kernel, grid, dims, (2, 128, False), 4
+        if sm86 == torch.float32:
+            backward = _scale2_kernel, grid, dims, (2, 128, True), 8
+
+    reuse_mask = reuse and channels // groups >= 64
+    # 只有双倍上采样的 FP32 大张量需要更宽的线程块。
+    wide = reuse_mask and kernel == 5 and scale == 2 and sm86 == torch.float32
+    pixels, warps = (128, 4) if wide else (64, 2)
     grid = (batch * groups * kernel**2 * triton.cdiv(oh * ow, pixels),)
-    return (
-        channel_spec(_forward_kernel, oh, ow, 1, 128),
-        channel_spec(_feature_grad_kernel, height, width, 2, 64),
-        (_mask_grad_kernel, grid, dims, (log_lanes, pixels), 2),
-    )
+    return forward, backward, (_mask_grad_kernel, grid, dims, (log_lanes, pixels, reuse_mask), warps)
+
+
+def _device_specs(device, dtype, shape, kernel, groups, scale):
+    sm86 = None
+    if dtype in (torch.float16, torch.float32) and torch.cuda.get_device_capability(device) == (8, 6):
+        sm86 = dtype
+    return _specs(shape, kernel, groups, scale, sm86)
 
 
 def _run(spec, left, right, output):
@@ -181,7 +272,7 @@ class TritonCARAFE(torch.autograd.Function):
         ctx.save_for_backward(features, masks)
         ctx.params = kernel, groups, scale
         ctx.allow_fallback = allow_fallback
-        ctx.specs = _specs(features.shape, kernel, groups, scale)
+        ctx.specs = _device_specs(features.device, features.dtype, features.shape, kernel, groups, scale)
         with torch.cuda.device(features.device):
             output = features.new_empty((*features.shape[:2], *masks.shape[2:]))
             return _run(ctx.specs[0], features, masks, output)
@@ -216,7 +307,7 @@ class TritonCARAFE(torch.autograd.Function):
 def _launcher(device, dtype, shape, kernel, groups, scale, training):
     from ._carafe_launch import make_launcher
 
-    specs = _specs(shape, kernel, groups, scale)
+    specs = _device_specs(device, dtype, shape, kernel, groups, scale)
     return make_launcher(specs, device, dtype, shape, kernel, groups, scale, training)
 
 

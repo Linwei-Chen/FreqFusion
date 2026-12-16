@@ -220,6 +220,8 @@ def _gpu_case(shape, kernel, groups, scale, dtype):
     ((1, 25, 7, 6), 5, 1, 2),
     ((2, 128, 5, 7), 5, 2, 2),
     ((1, 3, 1, 1), 1, 3, 2),
+    ((1, 130, 33, 35), 5, 2, 2),
+    ((1, 128, 64, 65), 3, 1, 1),
 ])
 def test_outputs_and_gradients_match_mmcv(mmcv_carafe, dtype, shape, kernel, groups, scale, backend):
     torch.manual_seed(2024)
