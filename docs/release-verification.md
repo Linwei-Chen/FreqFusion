@@ -82,3 +82,26 @@ python tests/compare_original.py --variant panoptic --checkpoint panoptic_no_nor
 [优化后完整测速](carafe-rtx3090.csv)使用 RTX 3090、PyTorch 1.11.0+cu113、Triton 3.0.0、MMCV 1.5.0，在默认入口启用 C++ 调用层。每项先零容差核对输出，训练时还核对两项梯度。预热 20 次，交替运行 5 轮，每轮 100 次取中位耗时。24 项均超过 2 倍，前向 2.553–4.547 倍，前向加反向 2.115–6.038 倍。首次编译时间和其余网络结构不在计时范围内。
 
 优化后重新构建的 `freqfusion-0.1.0-py3-none-any.whl` 的 SHA-256 为 `ab51334251259a105a0a47289f9139fca9eab3b7db343964a4f52ef75d70cbaf`。RTX 3090 使用此 wheel，额外加入 32×35 的低分辨率输入触发新分块。四份真实 checkpoint、16 个模块、4 种尺寸、每种 3 路输出，合计 192 个张量在零容差下通过，4 次串联融合也一致。额外用 130 通道、2 组、33×35 和 128 通道、64×65 两种形状分别检查 FP16、FP32 的前向与两项梯度，均逐值相同。用 Mac 单独安装此 wheel 和源码包，分别通过 23 项测试。
+
+## PyPI 0.1.0 正式发布
+
+2026 年 12 月 16 日，[正式发布流程](https://github.com/Linwei-Chen/FreqFusion/actions/runs/49727389405)从提交 [8c09f2c](https://github.com/Linwei-Chen/FreqFusion/commit/8c09f2c894fb815219df309a2e6df44eb4684d3e) 构建并发布了 [freqfusion 0.1.0](https://pypi.org/project/freqfusion/0.1.0/)。Ubuntu、macOS 和 Windows 各自使用 Python 3.10 和 3.12，六组测试都通过了 wheel 和源码包验证。
+
+PyPI 公布的两个文件与本地和正式发布流程中测试的文件具有相同的 SHA-256。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| `freqfusion-0.1.0-py3-none-any.whl` | `ab51334251259a105a0a47289f9139fca9eab3b7db343964a4f52ef75d70cbaf` |
+| `freqfusion-0.1.0.tar.gz` | `645aedeb448ffd913d92930748d2e3a22c006456ee7f56d74de2acc977cb3ad2` |
+
+在独立环境中从公共 PyPI 执行 `pip install --no-deps --no-binary=freqfusion freqfusion`，单独验证源码包的下载、构建和安装。构建后的 9 份 Python 和 C++ 源码与正式 wheel 逐字节相同。
+
+### 在全新环境中执行 pip install freqfusion
+
+在 macOS arm64 的仓库目录外，新建 Python 3.12.0 虚拟环境，使用 pip 23.2.1，关闭下载缓存，只使用公共 PyPI。安装前确认没有 PyTorch、NumPy、MMCV 或 FreqFusion。直接执行 `pip install freqfusion`，自动安装了 FreqFusion 0.1.0、PyTorch 2.15.0 和 NumPy 2.5.5。安装报告中的 wheel 来自 `files.pythonhosted.org`，摘要与上表一致。实际导入路径位于虚拟环境内，`pip check` 通过，环境中仍无 MMCV。
+
+- 从 `freqfusion` 和原入口 `FreqFusion` 导入得到同一个类。启用特征重采样后，三路输出尺寸正确，两个输入和全部可训练参数的梯度均为有限值。
+- 用本次生成的权重模拟检测器中的 `neck.alignment.0`，保存再严格加载，三路输出逐值相同。另与 2024 年原版反射填充实现对照，严格加载 23 个键，三种尺寸的九个输出全部相同。真实训练权重的验证范围见上文 RTX 3090 测试。
+- 对独立 CARAFE 传入两组仅中心位置为 1 的掩码。函数和模块的结果都与预期的两倍最近邻上采样逐值相同。输入梯度均为 4，掩码梯度有限且存在非零值。
+- 补装 pytest 后，在仓库外对已安装的包执行测试，23 项通过，43 项因本机没有 CUDA 跳过。`python -m freqfusion.compile --device mps` 在 Apple GPU 上完成 Metal FP32 编译，前向和反向校验均通过。
+- PyPI 项目页的说明与仓库中 `docs/pypi.md` 相同。按页面的快速示例运行，掩码尺寸为 1×25×32×32，融合后的两路特征和单独调用 CARAFE 的输出尺寸均为 1×64×32×32。

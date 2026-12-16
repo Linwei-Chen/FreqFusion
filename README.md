@@ -8,7 +8,9 @@ Interested readers are also referred to an insightful [Note](https://zhuanlan.zh
 
 [TOC]
 
-**[Install FreqFusion](#freqfusion-usage)** or use [CARAFE on its own](#standalone-carafe). Both work without MMCV. The optional CUDA backend exceeded 2× the speed of MMCV in all 24 [RTX 3090 tests](docs/carafe-rtx3090.csv) and all 24 [earlier H20 tests](docs/carafe-h20-wheel.csv).
+**[`pip install freqfusion`](https://pypi.org/project/freqfusion/)** · [Quick start](#freqfusion-usage) · [Standalone CARAFE](#standalone-carafe)
+
+FreqFusion and CARAFE both work without MMCV. The optional CUDA backend exceeded 2× the speed of MMCV in all 24 [RTX 3090 tests](docs/carafe-rtx3090.csv) and all 24 [earlier H20 tests](docs/carafe-h20-wheel.csv).
 
 ## News📰
 
@@ -73,10 +75,10 @@ Dense image prediction tasks demand features with strong category information an
 
 The standalone model and CARAFE require only PyTorch and NumPy. If you need a specific GPU build, [install PyTorch](https://pytorch.org/get-started/locally/) for your platform first.
 
-The first [PyPI release](https://pypi.org/project/freqfusion/) is being prepared. Until it is available, use the GitHub source installation below. The PyPI command will be
+Install the latest release from [PyPI](https://pypi.org/project/freqfusion/).
 
 ```bash
-python -m pip install freqfusion
+pip install freqfusion
 ```
 
 To install the current GitHub source, run the following commands.
