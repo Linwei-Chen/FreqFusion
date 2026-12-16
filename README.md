@@ -8,6 +8,8 @@ Interested readers are also referred to an insightful [Note](https://zhuanlan.zh
 
 [TOC]
 
+**[Install FreqFusion](#freqfusion-usage)** or use [CARAFE on its own](#standalone-carafe). Both work without MMCV. The optional CUDA backend passed all 24 [NVIDIA H20 benchmarks](docs/carafe-h20-retest.csv) at over 2× the speed of MMCV 2.1.0.
+
 ## News📰
 
 - **2025.11.20** Our paper, [**FreqFusion**](https://github.com/Linwei-Chen/FreqFusion), has been recognized as an **ESI Hot Paper (🔥top 0.1%)** and **Highly Cited Paper (🏆top 1%)**!
@@ -20,7 +22,7 @@ Interested readers are also referred to an insightful [Note](https://zhuanlan.zh
 
 ![image-20250214164031767](README.assets/image-20250214164031767.png)
 
-- **2024-10-24** 💻 mmcv installation: 
+- **2024-10-24** 💻 MMCV installation for the original framework experiments
 
   ```
   mmcv installation：
@@ -33,7 +35,7 @@ Interested readers are also referred to an insightful [Note](https://zhuanlan.zh
   Ref: https://mmcv.readthedocs.io/en/latest/get_started/installation.html
   ```
 
-- **2024-10-24 Updated**: We have added a self-implemented CARAFE operator ([here](https://github.com/Linwei-Chen/FreqFusion/blob/main/FreqFusion.py)), which means you no longer need to rely on the mmcv library. This update allows for greater flexibility in environments where external dependencies are limited or restricted. Please note that if you were previously using the Pretrained model that utilized mmcv's CARAFE implementation, it is recommended to retrain your model for optimal performance with this new operator.
+- **2024-10-24 Updated**: FreqFusion introduced a PyTorch CARAFE fallback. The standalone package now uses the MMCV boundary and grouping rules. See [installation and checkpoint compatibility](#freqfusion-usage).
 
 
 
@@ -67,15 +69,98 @@ Dense image prediction tasks demand features with strong category information an
 
 ![feat_fusion_vis](README.assets/feat_fusion_vis.png)
 
-## FreqFusion Usage🧠
+## FreqFusion usage
 
-The clean code for **FreqFusion** is available [here](https://github.com/Linwei-Chen/FreqFusion/blob/main/FreqFusion.py). By utilizing their frequency properties, **FreqFusion** is capable of enhancing the quality of both low and high-resolution features (referred to as `lr_feat` and `hr_feat`, respectively, with the assumption that the size of `hr_feat` is twice that of `lr_feat`). The usage is very simple.
+The standalone model and CARAFE require only PyTorch and NumPy. If you need a specific GPU build, [install PyTorch](https://pytorch.org/get-started/locally/) for your platform first.
+
+The first [PyPI release](https://pypi.org/project/freqfusion/) is being prepared. Until it is available, use the GitHub source installation below. The PyPI command will be
+
+```bash
+python -m pip install freqfusion
+```
+
+To install the current GitHub source, run the following commands.
+
+```bash
+git clone https://github.com/Linwei-Chen/FreqFusion.git
+cd FreqFusion
+python -m pip install .
+```
+
+#### Optional local compilation
+
+On Linux with a CUDA build of PyTorch and an NVIDIA GPU of compute capability 8.0 or higher, install the optional dependencies and precompile the shapes you use frequently.
+
+```bash
+python -m pip install "freqfusion[cuda]"
+python -m freqfusion.compile --device cuda --shape 1 64 32 32 --kernel-size 5 --scale-factor 2
+```
+
+Triton 3 or newer compiles on demand for FP16, FP32 and FP64 with kernels 1, 3, 5 or 7 and scale factors 1, 2 or 3. Use a compatible PyTorch release such as 2.4 or 2.10. For contiguous, aligned inputs, Ninja and a C++ compiler enable an additional cached launcher. Add `--require-native` to verify this launcher or set `FREQFUSION_DISABLE_NATIVE=1` before starting Python to use Triton directly. Set `FREQFUSION_BACKEND=torch` to disable Triton for the entire model.
+
+CPU users can run the base installation directly. On Apple GPUs, `python -m freqfusion.compile --device mps` checks the Metal FP32 operation on supported PyTorch builds. With older MPS builds, the FP32 operator runs on the CPU and returns its output to the GPU. For a source distribution install, use `python -m pip install --no-binary=freqfusion freqfusion`. See the [compatibility checks](docs/release-verification.md) for the tested configurations.
+
+The model takes a high-resolution feature map `hr_feat` and a low-resolution map `lr_feat` at half its height and width.
 
 ```python
+import torch
+from freqfusion import FreqFusion
+
 ff = FreqFusion(hr_channels=64, lr_channels=64)
 hr_feat = torch.rand(1, 64, 32, 32)
 lr_feat = torch.rand(1, 64, 16, 16)
 _, hr_feat, lr_feat = ff(hr_feat=hr_feat, lr_feat=lr_feat) # lr_feat [1, 64, 32, 32]
+```
+
+### Standalone CARAFE
+
+```python
+import torch
+from freqfusion import carafe
+
+features = torch.rand(1, 64, 16, 16)
+masks = torch.rand(1, 25, 32, 32).softmax(dim=1)
+output = carafe(features, masks, kernel_size=5, group_size=1, scale_factor=2)
+```
+
+The operator follows [MMCV's CARAFE interface](https://github.com/open-mmlab/mmcv/blob/v2.1.0/mmcv/ops/carafe.py). You can also call `CARAFE(kernel_size=5, group_size=1, scale_factor=2)(features, masks)` after importing `CARAFE` from `freqfusion`. For features shaped `[N, C, H, W]`, supply masks shaped `[N, G*K*K, H*S, W*S]`. Each of the `G` contiguous channel groups has its own K×K weights. Samples outside the image contribute zero. Both inputs support gradients. Pass `backend="torch"` to explicitly select the PyTorch implementation.
+
+### Reuse an original checkpoint
+
+For a single layer with the original settings, `model.load_state_dict(state_dict, strict=True)` works directly. `from FreqFusion import FreqFusion` also remains available. To extract one layer from a detector or segmenter, inspect its paths first.
+
+```python
+from freqfusion import FreqFusion, checkpoint_prefixes
+
+paths = checkpoint_prefixes("model.pth")
+print(paths)  # e.g. ['neck.alignment.0', 'neck.alignment.1', ...]
+block = FreqFusion.from_checkpoint("model.pth", prefix=paths[0]).eval()
+```
+
+File loading uses `torch.load(..., weights_only=True)`. You can also pass an already loaded state dictionary, including on older PyTorch releases. Loading is strict within the selected layer. The helper infers the offset inputs used in SegNeXt and whether the resampler uses normalization. Match the training configuration for options absent from the weights, such as `hr_residual`, `semi_conv` and boundary handling.
+
+- **Trained with MMCV** — Use the default `carafe_mode="mmcv"`. No MMCV installation is required by the standalone implementation.
+- **Trained with the 2024 standalone reflection-padding fallback** — Pass `carafe_mode="legacy"` to the constructor or `from_checkpoint`. This preserves the original reflection boundaries and summation order for `up_group=1`.
+
+The [verification report](docs/release-verification.md) covers original training checkpoints and exact output comparisons for the fusion layers. The bundled full-model experiments still require their original frameworks.
+
+### CARAFE performance
+
+On one NVIDIA H20, the default operator with the cached CUDA launcher matched MMCV 2.1.0 exactly for all measured FP16 and FP32 outputs and both input gradients. These are warmed-up operator latencies. Full-model speed depends on how much time the model spends in CARAFE.
+
+| Mode | Speedup over MMCV across 12 cases | Median speedup |
+| --- | ---: | ---: |
+| Forward | 2.80–5.11× | 4.49× |
+| Forward + backward | 2.16–10.33× | 3.03× |
+
+See the [per-case measurements](docs/carafe-h20-retest.csv), [earlier run](docs/carafe-h20-comparison.csv), [CUDA graph replay](docs/carafe-h20-graph.csv) and [test setup](docs/carafe-development.md). The six shapes cover 9- and 25-channel masks, 64 compressed channels, two 256-channel feature maps and grouped upsampling. Results depend on the hardware, software versions and tensor shapes.
+
+To reproduce the comparison, use a test environment with a matching [MMCV build](https://mmcv.readthedocs.io/en/latest/get_started/installation.html). The script checks exact equality before timing, alternates the two implementations, and checks the speed threshold for each row. Add `--timing graph` to measure CUDA graph replay. Without MMCV, `python -m pytest tests/test_carafe.py -k recorded` checks the saved H20 reference tensors.
+
+```bash
+python -m pip install pytest
+python -m pytest tests/test_carafe.py -q
+python -m benchmarks.benchmark_carafe --require-native --min-speedup 2
 ```
 
 **Where should I integrate FreqFusion?**
@@ -93,9 +178,9 @@ ff1 = FreqFusion(hr_channels=c, lr_channels=c)
 ff2 = FreqFusion(hr_channels=c, lr_channels=2 * c)
 ff3 = FreqFusion(hr_channels=c, lr_channels=3 * c)
 _, x3, x4_up = ff1(hr_feat=x3, lr_feat=x4)
-_, x2, x34_up = ff2(hr_feat=x2, lr_feat=torch.cat([x3, x4_up]))
-_, x1, x234_up = ff3(hr_feat=x1, lr_feat=torch.cat([x2, x34_up]))
-x1234 = torch.cat([x1, x234_up] # channel=4c, 1/4 img size
+_, x2, x34_up = ff2(hr_feat=x2, lr_feat=torch.cat([x3, x4_up], dim=1))
+_, x1, x234_up = ff3(hr_feat=x1, lr_feat=torch.cat([x2, x34_up], dim=1))
+x1234 = torch.cat([x1, x234_up], dim=1) # channel=4c, 1/4 img size
 ```
 
 Another example of the <u>concat</u> version for feature fusion (You may try for UNet):
@@ -108,11 +193,11 @@ ff2 = FreqFusion(hr_channels=c, lr_channels=c)
 ff3 = FreqFusion(hr_channels=c, lr_channels=c)
 y4 = x4 # channel=c
 _, x3, y4_up = ff1(hr_feat=x3, lr_feat=y4)
-y3 = conv(torch.cat([x3 + y4_up])) # channel=c
+y3 = conv(torch.cat([x3, y4_up], dim=1)) # 2c -> c
 _, x2, y3_up = ff2(hr_feat=x2, lr_feat=y3)
-y2 = conv(torch.cat([x2 + y3_up])) # channel=c
-_, x2, y2_up = ff3(hr_feat=x1, lr_feat=y2)
-y1 = conv(torch.cat([x1 + y2_up])) # channel=c
+y2 = conv(torch.cat([x2, y3_up], dim=1)) # 2c -> c
+_, x1, y2_up = ff3(hr_feat=x1, lr_feat=y2)
+y1 = conv(torch.cat([x1, y2_up], dim=1)) # 2c -> c
 ```
 
 Example of the <u>add</u> version for feature fusion  (FPN-based methods):
@@ -130,11 +215,11 @@ _, x3, y4_up = ff1(hr_feat=x3, lr_feat=y4)
 y3 = x3 + y4_up
 _, x2, y3_up = ff2(hr_feat=x2, lr_feat=y3)
 y2 = x2 + y3_up
-_, x2, y2_up = ff3(hr_feat=x1, lr_feat=y2)
+_, x1, y2_up = ff3(hr_feat=x1, lr_feat=y2)
 y1 = x1 + y2_up
 ```
 
-The **FreqFusion** relies on mmcv libarary, you can install mmcv-full by: 
+The bundled experiment projects use their original framework dependencies. For the matching PyTorch 1.11 and CUDA 11.3 environment, install MMCV 1.x with:
 
 ```
 pip install torch==1.11.0+cu113 torchvision==0.12.0+cu113 -f https://download.pytorch.org/whl/torch_stable.html
@@ -142,10 +227,6 @@ pip install mmcv-full==1.5.3 -f https://download.openmmlab.com/mmcv/dist/cu113/t
 ```
 
 You can refer to https://mmcv.readthedocs.io/en/v1.7.0/get_started/installation.html and select the appropriate installation command depending on the type of system, CUDA version, PyTorch version, and MMCV version.
-
-**Tips:**
-
-MMData installation may be annoying, and although the adaptive low/high-filter in FreqFusion can use `torch.nn.functional.unfold` as a replacement (you can try), it may consume a large amount of GPU memory. Therefore, I suggest using MMData for efficiency.
 
 ### **Semantic Segmentation**
 

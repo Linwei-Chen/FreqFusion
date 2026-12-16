@@ -1,0 +1,112 @@
+name: FreqFusion distributions
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - FreqFusion.py
+      - freqfusion/**
+      - tests/**
+      - pyproject.toml
+      - docs/pypi.md
+      - .github/workflows/publish.yml
+  pull_request:
+    paths:
+      - FreqFusion.py
+      - freqfusion/**
+      - tests/**
+      - pyproject.toml
+      - docs/pypi.md
+      - .github/workflows/publish.yml
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "将通过所有测试的安装包发布到 PyPI"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install build twine
+      - run: python -m build
+        env:
+          SOURCE_DATE_EPOCH: "1704067200"
+      - run: python -m twine check --strict dist/*
+      - run: sha256sum dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: distributions
+          path: dist/
+          if-no-files-found: error
+
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.12"]
+    runs-on: ${{ matrix.os }}
+    env:
+      OMP_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: distributions
+          path: dist/
+      - name: 安装 PyTorch 和测试工具
+        shell: bash
+        run: |
+          python -m pip install pytest
+          if [[ "$RUNNER_OS" != macOS ]]; then
+            python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          fi
+      - name: 在项目目录以外测试 wheel 和原版反射填充
+        shell: bash
+        run: |
+          python -m pip install dist/*.whl
+          root="$(pwd)"
+          cd "$RUNNER_TEMP"
+          python -m pip check
+          python -m pytest "$root/tests" -q --import-mode=importlib
+          python "$root/tests/compare_original.py" --variant legacy --device cpu
+      - name: 验证源码安装
+        shell: bash
+        run: |
+          python -m pip install --no-deps --force-reinstall dist/*.tar.gz
+          root="$(pwd)"
+          cd "$RUNNER_TEMP"
+          python -m pytest "$root/tests" -q --import-mode=importlib
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' && github.repository == 'Linwei-Chen/FreqFusion'
+    needs: test
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: distributions
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1

@@ -7,59 +7,45 @@ from torch.utils.checkpoint import checkpoint
 import warnings
 import numpy as np
 
-try:
-    from mmcv.ops.carafe import normal_init, xavier_init, carafe
-except ImportError:
+from freqfusion.ops import carafe as _carafe
 
-    def xavier_init(module: nn.Module,
-                    gain: float = 1,
-                    bias: float = 0,
-                    distribution: str = 'normal') -> None:
-        assert distribution in ['uniform', 'normal']
-        if hasattr(module, 'weight') and module.weight is not None:
-            if distribution == 'uniform':
-                nn.init.xavier_uniform_(module.weight, gain=gain)
-            else:
-                nn.init.xavier_normal_(module.weight, gain=gain)
-        if hasattr(module, 'bias') and module.bias is not None:
-            nn.init.constant_(module.bias, bias)
 
-    def carafe(x, normed_mask, kernel_size, group=1, up=1):
-            b, c, h, w = x.shape
-            _, m_c, m_h, m_w = normed_mask.shape
-            print('x', x.shape)
-            print('normed_mask', normed_mask.shape)
-            # assert m_c == kernel_size ** 2 * up ** 2
-            assert m_h == up * h
-            assert m_w == up * w
-            pad = kernel_size // 2
-            # print(pad)
-            pad_x = F.pad(x, pad=[pad] * 4, mode='reflect')
-            # print(pad_x.shape)
-            unfold_x = F.unfold(pad_x, kernel_size=(kernel_size, kernel_size), stride=1, padding=0)
-            # unfold_x = unfold_x.reshape(b, c, 1, kernel_size, kernel_size, h, w).repeat(1, 1, up ** 2, 1, 1, 1, 1)
-            unfold_x = unfold_x.reshape(b, c * kernel_size * kernel_size, h, w)
-            unfold_x = F.interpolate(unfold_x, scale_factor=up, mode='nearest')
-            # normed_mask = normed_mask.reshape(b, 1, up ** 2, kernel_size, kernel_size, h, w)
-            unfold_x = unfold_x.reshape(b, c, kernel_size * kernel_size, m_h, m_w)
-            normed_mask = normed_mask.reshape(b, 1, kernel_size * kernel_size, m_h, m_w)
-            res = unfold_x * normed_mask
-            # test
-            # res[:, :, 0] = 1
-            # res[:, :, 1] = 2
-            # res[:, :, 2] = 3
-            # res[:, :, 3] = 4
-            res = res.sum(dim=2).reshape(b, c, m_h, m_w)
-            # res = F.pixel_shuffle(res, up)
-            # print(res.shape)
-            # print(res)
-            return res
+def xavier_init(module: nn.Module, gain: float = 1, bias: float = 0,
+                distribution: str = 'normal') -> None:
+    assert distribution in ['uniform', 'normal']
+    if hasattr(module, 'weight') and module.weight is not None:
+        if distribution == 'uniform':
+            nn.init.xavier_uniform_(module.weight, gain=gain)
+        else:
+            nn.init.xavier_normal_(module.weight, gain=gain)
+    if hasattr(module, 'bias') and module.bias is not None:
+        nn.init.constant_(module.bias, bias)
 
-    def normal_init(module, mean=0, std=1, bias=0):
-        if hasattr(module, 'weight') and module.weight is not None:
-            nn.init.normal_(module.weight, mean, std)
-        if hasattr(module, 'bias') and module.bias is not None:
-            nn.init.constant_(module.bias, bias)
+
+def normal_init(module, mean=0, std=1, bias=0):
+    if hasattr(module, 'weight') and module.weight is not None:
+        nn.init.normal_(module.weight, mean, std)
+    if hasattr(module, 'bias') and module.bias is not None:
+        nn.init.constant_(module.bias, bias)
+
+
+def carafe(x, normed_mask, kernel_size, group=1, up=1):
+    # 自动混合精度下，Hamming 窗可能将掩码提升到 FP32。
+    return _carafe(x, normed_mask.to(dtype=x.dtype), kernel_size, group, up)
+
+
+def _legacy_carafe(x, normed_mask, kernel_size, group=1, up=1):
+    """复现 2024 年单文件版无 MMCV 时使用的反射边界和求和顺序。"""
+    if group != 1:
+        raise ValueError("The original reflection-padding operator supports only up_group=1")
+    b, c, h, w = x.shape
+    area = kernel_size ** 2
+    padded = F.pad(x, [kernel_size // 2] * 4, mode="reflect")
+    patches = F.unfold(padded, kernel_size).reshape(b, c * area, h, w)
+    patches = F.interpolate(patches, scale_factor=up, mode="nearest")
+    patches = patches.reshape(b, c, area, h * up, w * up)
+    weights = normed_mask.reshape(b, 1, area, h * up, w * up)
+    return (patches * weights).sum(dim=2)
 
 
 def constant_init(module, val, bias=0):
@@ -131,8 +117,15 @@ class FreqFusion(nn.Module):
                 semi_conv=True,
                 hamming_window=True, # for regularization, do not matter really
                 feature_resample_norm=True,
+                direction_feat='sim_concat',
+                carafe_mode='mmcv',
                 **kwargs):
         super().__init__()
+        if carafe_mode not in ('mmcv', 'legacy'):
+            raise ValueError("carafe_mode must be 'mmcv' or 'legacy'")
+        if direction_feat not in ('sim', 'sim_concat'):
+            raise ValueError("direction_feat must be 'sim' or 'sim_concat'")
+        self.carafe_mode = carafe_mode
         self.scale_factor = scale_factor
         self.lowpass_kernel = lowpass_kernel
         self.highpass_kernel = highpass_kernel
@@ -159,7 +152,10 @@ class FreqFusion(nn.Module):
         self.feature_resample = feature_resample
         self.comp_feat_upsample = comp_feat_upsample
         if self.feature_resample:
-            self.dysampler = LocalSimGuidedSampler(in_channels=compressed_channels, scale=2, style='lp', groups=feature_resample_group, use_direct_scale=True, kernel_size=encoder_kernel, norm=feature_resample_norm)
+            self.dysampler = LocalSimGuidedSampler(
+                in_channels=compressed_channels, scale=2, style='lp', groups=feature_resample_group,
+                use_direct_scale=True, kernel_size=encoder_kernel, norm=feature_resample_norm,
+                direction_feat=direction_feat)
         if self.use_high_pass:
             self.content_encoder2 = nn.Conv2d( # AHPF generator
                 self.compressed_channels,
@@ -178,6 +174,13 @@ class FreqFusion(nn.Module):
             self.register_buffer('hamming_lowpass', torch.FloatTensor([1.0]))
             self.register_buffer('hamming_highpass', torch.FloatTensor([1.0]))
         self.init_weights()
+
+    @classmethod
+    def from_checkpoint(cls, checkpoint, prefix=None, **config):
+        """从整个模型或单层权重严格加载。权重中没有保存的选项请沿用训练配置。"""
+        from freqfusion.checkpoint import load_block
+
+        return load_block(cls, checkpoint, prefix, config)
 
     def init_weights(self):
         for m in self.modules():
@@ -200,23 +203,24 @@ class FreqFusion(nn.Module):
         mask = mask.view(n, mask_channel, -1, h, w)
         mask = F.softmax(mask, dim=2, dtype=mask.dtype)
         mask = mask.view(n, mask_channel, kernel, kernel, h, w)
-        mask = mask.permute(0, 1, 4, 5, 2, 3).view(n, -1, kernel, kernel)
+        mask = mask.permute(0, 1, 4, 5, 2, 3).reshape(n, -1, kernel, kernel)
         # mask = F.pad(mask, pad=[padding] * 4, mode=self.padding_mode) # kernel + 2 * padding
         mask = mask * hamming
         mask /= mask.sum(dim=(-1, -2), keepdims=True)
         # print(hamming)
         # print(mask.shape)
         mask = mask.view(n, mask_channel, h, w, -1)
-        mask =  mask.permute(0, 1, 4, 2, 3).view(n, -1, h, w).contiguous()
+        mask = mask.permute(0, 1, 4, 2, 3).reshape(n, -1, h, w).contiguous()
         return mask
 
     def forward(self, hr_feat, lr_feat, use_checkpoint=False): # use check_point to save GPU memory
         if use_checkpoint:
-            return checkpoint(self._forward, hr_feat, lr_feat)
+            return checkpoint(self._forward, hr_feat, lr_feat, use_reentrant=True)
         else:
             return self._forward(hr_feat, lr_feat)
 
     def _forward(self, hr_feat, lr_feat):
+        reassemble = _legacy_carafe if getattr(self, 'carafe_mode', 'mmcv') == 'legacy' else carafe
         compressed_hr_feat = self.hr_channel_compressor(hr_feat)
         compressed_lr_feat = self.lr_channel_compressor(lr_feat)
         if self.semi_conv:
@@ -224,19 +228,19 @@ class FreqFusion(nn.Module):
                 if self.use_high_pass:
                     mask_hr_hr_feat = self.content_encoder2(compressed_hr_feat) #从hr_feat得到初始高通滤波特征
                     mask_hr_init = self.kernel_normalizer(mask_hr_hr_feat, self.highpass_kernel, hamming=self.hamming_highpass) #kernel归一化得到初始高通滤波
-                    compressed_hr_feat = compressed_hr_feat + compressed_hr_feat - carafe(compressed_hr_feat, mask_hr_init, self.highpass_kernel, self.up_group, 1) #利用初始高通滤波对压缩hr_feat的高频增强 （x-x的低通结果=x的高通结果）
+                    compressed_hr_feat = compressed_hr_feat + compressed_hr_feat - reassemble(compressed_hr_feat, mask_hr_init, self.highpass_kernel, self.up_group, 1) #利用初始高通滤波对压缩hr_feat的高频增强 （x-x的低通结果=x的高通结果）
                     
                     mask_lr_hr_feat = self.content_encoder(compressed_hr_feat) #从hr_feat得到初始低通滤波特征
                     mask_lr_init = self.kernel_normalizer(mask_lr_hr_feat, self.lowpass_kernel, hamming=self.hamming_lowpass) #kernel归一化得到初始低通滤波
                     
                     mask_lr_lr_feat_lr = self.content_encoder(compressed_lr_feat) #从hr_feat得到另一部分初始低通滤波特征
                     mask_lr_lr_feat = F.interpolate( #利用初始低通滤波对另一部分初始低通滤波特征上采样
-                        carafe(mask_lr_lr_feat_lr, mask_lr_init, self.lowpass_kernel, self.up_group, 2), size=compressed_hr_feat.shape[-2:], mode='nearest')
+                        reassemble(mask_lr_lr_feat_lr, mask_lr_init, self.lowpass_kernel, self.up_group, 2), size=compressed_hr_feat.shape[-2:], mode='nearest')
                     mask_lr = mask_lr_hr_feat + mask_lr_lr_feat #将两部分初始低通滤波特征合在一起
 
                     mask_lr_init = self.kernel_normalizer(mask_lr, self.lowpass_kernel, hamming=self.hamming_lowpass) #得到初步融合的初始低通滤波
                     mask_hr_lr_feat = F.interpolate( #使用初始低通滤波对lr_feat处理，分辨率得到提高
-                        carafe(self.content_encoder2(compressed_lr_feat), mask_lr_init, self.lowpass_kernel, self.up_group, 2), size=compressed_hr_feat.shape[-2:], mode='nearest')
+                        reassemble(self.content_encoder2(compressed_lr_feat), mask_lr_init, self.lowpass_kernel, self.up_group, 2), size=compressed_hr_feat.shape[-2:], mode='nearest')
                     mask_hr = mask_hr_hr_feat + mask_hr_lr_feat # 最终高通滤波特征
                 else: raise NotImplementedError
             else:
@@ -251,18 +255,18 @@ class FreqFusion(nn.Module):
         
         mask_lr = self.kernel_normalizer(mask_lr, self.lowpass_kernel, hamming=self.hamming_lowpass)
         if self.semi_conv:
-                lr_feat = carafe(lr_feat, mask_lr, self.lowpass_kernel, self.up_group, 2)
+                lr_feat = reassemble(lr_feat, mask_lr, self.lowpass_kernel, self.up_group, 2)
         else:
             lr_feat = resize(
                 input=lr_feat,
                 size=hr_feat.shape[2:],
                 mode=self.upsample_mode,
                 align_corners=None if self.upsample_mode == 'nearest' else self.align_corners)
-            lr_feat = carafe(lr_feat, mask_lr, self.lowpass_kernel, self.up_group, 1)
+            lr_feat = reassemble(lr_feat, mask_lr, self.lowpass_kernel, self.up_group, 1)
 
         if self.use_high_pass:
             mask_hr = self.kernel_normalizer(mask_hr, self.highpass_kernel, hamming=self.hamming_highpass)
-            hr_feat_hf = hr_feat - carafe(hr_feat, mask_hr, self.highpass_kernel, self.up_group, 1)
+            hr_feat_hf = hr_feat - reassemble(hr_feat, mask_hr, self.highpass_kernel, self.up_group, 1)
             if self.hr_residual:
                 # print('using hr_residual')
                 hr_feat = hr_feat_hf + hr_feat
@@ -344,7 +348,7 @@ class LocalSimGuidedSampler(nn.Module):
 
     def _init_pos(self):
         h = torch.arange((-self.scale + 1) / 2, (self.scale - 1) / 2 + 1) / self.scale
-        return torch.stack(torch.meshgrid([h, h])).transpose(1, 2).repeat(1, self.groups, 1).reshape(1, -1, 1, 1)
+        return torch.stack(torch.meshgrid([h, h], indexing="ij")).transpose(1, 2).repeat(1, self.groups, 1).reshape(1, -1, 1, 1)
     
     def sample(self, x, offset, scale=None):
         if scale is None: scale = self.scale
@@ -352,7 +356,7 @@ class LocalSimGuidedSampler(nn.Module):
         offset = offset.view(B, 2, -1, H, W)
         coords_h = torch.arange(H) + 0.5
         coords_w = torch.arange(W) + 0.5
-        coords = torch.stack(torch.meshgrid([coords_w, coords_h])
+        coords = torch.stack(torch.meshgrid([coords_w, coords_h], indexing="ij")
                              ).transpose(1, 2).unsqueeze(1).unsqueeze(0).type(x.dtype).to(x.device)
         normalizer = torch.tensor([W, H], dtype=x.dtype, device=x.device).view(1, 2, 1, 1, 1)
         coords = 2 * (coords + offset) / normalizer - 1

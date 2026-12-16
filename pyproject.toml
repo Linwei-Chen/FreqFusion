@@ -1,0 +1,34 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "freqfusion"
+version = "0.1.0"
+description = "Frequency-aware feature fusion and a standalone CARAFE operator for PyTorch"
+readme = "docs/pypi.md"
+license = "Apache-2.0"
+requires-python = ">=3.8"
+dependencies = ["numpy", "torch>=1.11"]
+
+[project.optional-dependencies]
+cuda = [
+    "triton>=3.0; platform_system == 'Linux'",
+    "setuptools; platform_system == 'Linux'",
+    "ninja; platform_system == 'Linux'",
+]
+
+[project.urls]
+Repository = "https://github.com/Linwei-Chen/FreqFusion"
+Issues = "https://github.com/Linwei-Chen/FreqFusion/issues"
+Documentation = "https://github.com/Linwei-Chen/FreqFusion#freqfusion-usage"
+
+[tool.hatch.build]
+include = ["/FreqFusion.py", "/freqfusion/*.py", "/freqfusion/*.cpp"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/FreqFusion.py", "/freqfusion/*.py", "/freqfusion/*.cpp",
+    "/LICENSE", "/README.md", "/docs/pypi.md", "/pyproject.toml",
+    "/tests/test_*.py", "/tests/fixtures/*.npz", "/benchmarks/benchmark_carafe.py",
+]
