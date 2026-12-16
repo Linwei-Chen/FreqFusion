@@ -8,7 +8,7 @@ Interested readers are also referred to an insightful [Note](https://zhuanlan.zh
 
 [TOC]
 
-**[`pip install freqfusion`](https://pypi.org/project/freqfusion/)** · [Quick start](#freqfusion-usage) · [Standalone CARAFE](#standalone-carafe)
+**[`pip install freqfusion`](https://pypi.org/project/freqfusion/)** · [Quick start](#freqfusion-usage) · [Standalone CARAFE](#standalone-carafe) · [Hugging Face](https://huggingface.co/Linwei-Chen/FreqFusion)
 
 FreqFusion and CARAFE both work without MMCV. The optional CUDA backend exceeded 2× the speed of MMCV in all 24 [RTX 3090 tests](docs/carafe-rtx3090.csv) and all 24 [earlier H20 tests](docs/carafe-h20-wheel.csv).
 
@@ -129,6 +129,8 @@ output = carafe(features, masks, kernel_size=5, group_size=1, scale_factor=2)
 The operator follows [MMCV's CARAFE interface](https://github.com/open-mmlab/mmcv/blob/v2.1.0/mmcv/ops/carafe.py). You can also call `CARAFE(kernel_size=5, group_size=1, scale_factor=2)(features, masks)` after importing `CARAFE` from `freqfusion`. For features shaped `[N, C, H, W]`, supply masks shaped `[N, G*K*K, H*S, W*S]`. Each of the `G` contiguous channel groups has its own K×K weights. Samples outside the image contribute zero. Both inputs support gradients. Pass `backend="torch"` to explicitly select the PyTorch implementation.
 
 ### Reuse an original checkpoint
+
+[Download full-model checkpoints](https://huggingface.co/Linwei-Chen/FreqFusion/tree/main/checkpoints) for COCO and ADE20K, or browse the [complete source snapshot](https://huggingface.co/Linwei-Chen/FreqFusion/tree/main/github). The [checkpoint guide](docs/checkpoints.md) includes model settings, SHA-256 checksums and a tested loading example.
 
 For a single layer with the original settings, `model.load_state_dict(state_dict, strict=True)` works directly. `from FreqFusion import FreqFusion` also remains available. To extract one layer from a detector or segmenter, inspect its paths first.
 
@@ -302,8 +304,8 @@ Checkpoint:
 
 | Mask2Former | Backbone | mIoU            | Configs | Links |
 | ---------------------- | -------- | --------------- | ---------------------- | ---------------------- |
-| **FreqFusion**  | Swin-B   | **55.7** (55.3 in paper) | [config](./Mask2Former/configs/ade20k/semantic-segmentation/swin/maskformer2_FreqAware_swin_base_IN21k_384_bs16_160k_res640.yaml) | [ckpt](https://pan.baidu.com/s/1wRAwAUsGT3S0MEWhPGeguA?pwd=PAMI) (code: PAMI) |
-| **FreqFusion**  | Swin-L   | **57.0** (56.8 in paper) | [config](./Mask2Former/configs/ade20k/semantic-segmentation/swin/maskformer2_FreqAware_swin_large_IN21k_384_bs16_160k_res640.yaml) |  [ckpt](https://pan.baidu.com/s/1EXqVl99hn6YYPeeEnT_gXQ?pwd=PAMI) (code: PAMI)|
+| **FreqFusion**  | Swin-B   | **55.7** (55.3 in paper) | [config](./Mask2Former/configs/ade20k/semantic-segmentation/swin/maskformer2_FreqAware_swin_base_IN21k_384_bs16_160k_res640.yaml) | [Hugging Face](https://huggingface.co/Linwei-Chen/FreqFusion/resolve/main/checkpoints/mask2former_swin_b_ade20k_freqfusion.pth?download=true) · [Baidu](https://pan.baidu.com/s/1wRAwAUsGT3S0MEWhPGeguA?pwd=PAMI) (code: PAMI) |
+| **FreqFusion**  | Swin-L   | **57.0** (56.8 in paper) | [config](./Mask2Former/configs/ade20k/semantic-segmentation/swin/maskformer2_FreqAware_swin_large_IN21k_384_bs16_160k_res640.yaml) |  [Hugging Face](https://huggingface.co/Linwei-Chen/FreqFusion/resolve/main/checkpoints/mask2former_swin_l_ade20k_freqfusion.pth?download=true) · [Baidu](https://pan.baidu.com/s/1EXqVl99hn6YYPeeEnT_gXQ?pwd=PAMI) (code: PAMI)|
 
 
 
@@ -346,8 +348,8 @@ Checkpoint:
 
 | Faster R-CNN   | Backbone   | Box AP                   | Configs                                                      | Links                                                        |
 | -------------- | ---------- | ------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------ |
-| **FreqFusion** | ResNet-50  | **39.5** (39.4 in paper) | [config](./mmdetection/configs/faster_rcnn/faster_rcnn_r50_fpn_1x_coco_freqfusion.py) | [ckpt](https://pan.baidu.com/s/1b8J0E5RCSXEVNkF-hnTfNA?pwd=PAMI) (code: PAMI) |
-| **FreqFusion** | ResNet-101 | **41.1** (41.0 in paper) | [config](./mmdetection/configs/faster_rcnn/faster_rcnn_r101_fpn_1x_coco_freqfusion.py) | [ckpt](https://pan.baidu.com/s/1hGqON9ma4XgZKHZ0HJ8z1w?pwd=PAMI) (code: PAMI) |
+| **FreqFusion** | ResNet-50  | **39.5** (39.4 in paper) | [config](./mmdetection/configs/faster_rcnn/faster_rcnn_r50_fpn_1x_coco_freqfusion.py) | [Hugging Face](https://huggingface.co/Linwei-Chen/FreqFusion/resolve/main/checkpoints/faster_rcnn_r50_fpn_1x_coco_freqfusion.pth?download=true) · [Baidu](https://pan.baidu.com/s/1b8J0E5RCSXEVNkF-hnTfNA?pwd=PAMI) (code: PAMI) |
+| **FreqFusion** | ResNet-101 | **41.1** (41.0 in paper) | [config](./mmdetection/configs/faster_rcnn/faster_rcnn_r101_fpn_1x_coco_freqfusion.py) | [Hugging Face](https://huggingface.co/Linwei-Chen/FreqFusion/resolve/main/checkpoints/faster_rcnn_r101_fpn_1x_coco_freqfusion.pth?download=true) · [Baidu](https://pan.baidu.com/s/1hGqON9ma4XgZKHZ0HJ8z1w?pwd=PAMI) (code: PAMI) |
 
 
 
@@ -376,8 +378,8 @@ Checkpoint:
 
 | Mask R-CNN     | Backbone   | Mask AP  | Configs                                                      | Links                                                        |
 | -------------- | ---------- | -------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
-| **FreqFusion** | ResNet-50  | **36.0** | [config](./mmdetection/configs/mask_rcnn/mask_rcnn_r50_fpn_1x_coco_freqfusion.py) | [ckpt](https://pan.baidu.com/s/1nghqP5itCInttxIk15oqjA?pwd=PAMI) (code: PAMI) |
-| **FreqFusion** | ResNet-101 | **37.3** | [config](./mmdetection/configs/mask_rcnn/mask_rcnn_r101_fpn_1x_coco_freqfusion.py) | [ckpt](https://pan.baidu.com/s/1z_Q6ynzylE2E59Lug46izg?pwd=PAMI) (code: PAMI) |
+| **FreqFusion** | ResNet-50  | **36.0** | [config](./mmdetection/configs/mask_rcnn/mask_rcnn_r50_fpn_1x_coco_freqfusion.py) | [Hugging Face](https://huggingface.co/Linwei-Chen/FreqFusion/resolve/main/checkpoints/mask_rcnn_r50_fpn_1x_coco_freqfusion.pth?download=true) · [Baidu](https://pan.baidu.com/s/1nghqP5itCInttxIk15oqjA?pwd=PAMI) (code: PAMI) |
+| **FreqFusion** | ResNet-101 | **37.3** | [config](./mmdetection/configs/mask_rcnn/mask_rcnn_r101_fpn_1x_coco_freqfusion.py) | [Hugging Face](https://huggingface.co/Linwei-Chen/FreqFusion/resolve/main/checkpoints/mask_rcnn_r101_fpn_1x_coco_freqfusion.pth?download=true) · [Baidu](https://pan.baidu.com/s/1z_Q6ynzylE2E59Lug46izg?pwd=PAMI) (code: PAMI) |
 
 
 
@@ -408,8 +410,10 @@ Checkpoint:
 
 | Panoptic FPN   | Backbone   | PQ                       | Configs                                                      | Links                                                        |
 | -------------- | ---------- | ------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------ |
-| **FreqFusion** | ResNet-50  | **42.7**                 | [config](./mmdetection/configs/panoptic_fpn/panoptic_fpn_r50_fpn_1x_coco_freqfusion.py) | [ckpt](https://pan.baidu.com/s/1wkMt75sT9UoRc9ymBrj93g?pwd=PAMI) (code: PAMI) |
-| **FreqFusion** | ResNet-101 | **44.1** (44.0 in paper) | [config](./mmdetection/configs/panoptic_fpn/panoptic_fpn_r101_fpn_1x_coco_freqfusion.py) | [ckpt](https://pan.baidu.com/s/1OIRWPNALwqf5DtKGt2RoYA?pwd=PAMI) (code: PAMI) |
+| **FreqFusion** | ResNet-50  | **42.7**                 | [config](./mmdetection/configs/panoptic_fpn/panoptic_fpn_r50_fpn_1x_coco_freqfusion.py) | [Hugging Face](https://huggingface.co/Linwei-Chen/FreqFusion/resolve/main/checkpoints/panoptic_fpn_r50_fpn_1x_coco_freqfusion.pth?download=true) · [Baidu](https://pan.baidu.com/s/1wkMt75sT9UoRc9ymBrj93g?pwd=PAMI) (code: PAMI) |
+| **FreqFusion** | ResNet-101 | **44.1** (44.0 in paper) | [config](./mmdetection/configs/panoptic_fpn/panoptic_fpn_r101_fpn_1x_coco_freqfusion.py) | [Hugging Face](https://huggingface.co/Linwei-Chen/FreqFusion/resolve/main/checkpoints/panoptic_fpn_r101_fpn_1x_coco_freqfusion.pth?download=true) · [Baidu](https://pan.baidu.com/s/1OIRWPNALwqf5DtKGt2RoYA?pwd=PAMI) (code: PAMI) |
+
+An additional [Panoptic FPN R101 checkpoint](https://huggingface.co/Linwei-Chen/FreqFusion/resolve/main/checkpoints/panoptic_fpn_r101_fpn_1x_coco_freqfusion_nogn.pth?download=true) reached **44.0 PQ** with `model.neck.feature_resample_norm=False`. The **44.1 PQ** checkpoint in the table uses the published configuration with normalization enabled.
 
 
 
